@@ -92,6 +92,26 @@ import { Icon } from "astro-icon/components";
       </a>
     </div>
   </div>
+
+  <!-- 返回上一级 - 位于按钮堆最下方；图标复用「回到顶部」的箭头，逆时针旋转 90° 指向左侧。
+       显隐由脚本按 Swup 的 history.state.index 判定（本站首屏无上一页时不显示） -->
+  <div
+    th:if="${theme.config?.layout?.floatingButtons?.enable_back_to_prev == null or theme.config?.layout?.floatingButtons?.enable_back_to_prev}"
+    id="back-to-prev-btn"
+    class="floating-btn prev-btn hide flex items-center rounded-2xl overflow-hidden pointer-events-none"
+  >
+    <button
+      th:aria-label="#{fragment.layout.toPrevPage}"
+      aria-label="Back to Previous Page"
+      class="btn-card h-[3.5rem] w-[3.5rem] rounded-2xl"
+    >
+      <!-- 复用回顶图标并逆时针旋转 90°，与其它按钮同源同一 Iconify 图标，不引入新资源 -->
+      <Icon
+        name="material-symbols:keyboard-arrow-up-rounded"
+        class="mx-auto prev-icon"
+      />
+    </button>
+  </div>
 </div>
 
 <style is:global>
@@ -258,6 +278,30 @@ import { Icon } from "astro-icon/components";
     bottom: calc(3.5rem + 0.75rem);
   }
 
+  /* 返回上一级按钮：常驻按钮堆最下方。
+     其余按钮的 bottom 由脚本按可见顺序统一写入行内样式，这里只需给出
+     默认值与过渡；bottom 兜底同时写在行内（见 DOM 的 style），
+     以旧版 CSS 被浏览器缓存的情况下也不致退回 absolute 静态位置。
+     不用 CSS 兄弟选择器链堆叠——那样每加一个按钮都要重写组合规则。 */
+  .prev-btn {
+    bottom: 0;
+    opacity: 1;
+    pointer-events: auto;
+    transition:
+      bottom var(--dur-float, 350ms) cubic-bezier(0.4, 0, 0.2, 1),
+      opacity 0.3s ease;
+  }
+
+  .prev-btn.hide {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* 返回图标：回顶箭头逆时针旋转 90° → 指向左侧 */
+  .prev-btn .prev-icon {
+    transform: rotate(-90deg);
+  }
+
   /* 自定义按钮包装器：JS 动态计算 bottom，CSS 仅提供过渡 */
   .custom-btns-wrapper {
     position: absolute;
@@ -379,11 +423,15 @@ import { Icon } from "astro-icon/components";
       var btn =
         e.target && e.target.closest
           ? e.target.closest(
-              "#back-to-top-btn, #back-to-home-btn, #back-to-comment-btn, #back-to-toc-btn",
+              "#back-to-prev-btn, #back-to-top-btn, #back-to-home-btn, #back-to-comment-btn, #back-to-toc-btn",
             )
           : null;
       if (!btn) return;
-      if (btn.id === "back-to-top-btn") {
+      if (btn.id === "back-to-prev-btn") {
+        // 返回上一级页面：交给浏览器历史回退，落点由下方滚动记忆还原
+        goBackToPreviousPage();
+        return;
+      } else if (btn.id === "back-to-top-btn") {
         // 平滑滚动回顶部
         window.scroll({ top: 0, behavior: "smooth" });
       } else if (btn.id === "back-to-home-btn") {
@@ -600,39 +648,298 @@ import { Icon } from "astro-icon/components";
     // 每次换页由 SwupScriptsPlugin 重执行本脚本时自动覆盖。
   })();
 
-  // 自定义按钮位置：根据下方可见按钮数量自动计算
+  // 悬浮按钮堆叠：按「返回 → 回顶 → 首页 → 评论 → 目录」自下而上依次排布。
+  // 原先每类按钮的 bottom 由 CSS 兄弟选择器链写死（.to-top-btn:not(.hide) ~ …），
+  // 再加一个按钮后组合数量翻倍且难以维护；这里改为按可见按钮顺序统一计算，
+  // 用行内 bottom 覆盖 CSS 默认值（行内样式优先级更高），过渡动画仍由 CSS 提供。
   (function () {
     var BTN_STEP = 4.25; // 按钮高度 3.5rem + 间距 0.75rem
+    // 自下而上的堆叠顺序，不在此列表中的按钮不参与堆叠
+    var STACK_IDS = [
+      "back-to-prev-btn",
+      "back-to-top-btn",
+      "back-to-home-btn",
+      "back-to-comment-btn",
+      "back-to-toc-btn",
+    ];
 
-    function updateCustomBtnsPosition() {
-      var wrapper = document.querySelector(".custom-btns-wrapper");
-      if (!wrapper) return;
-
-      // 计数可见的内置按钮（从下到上：回顶 → 首页 → 评论 → 目录）
-      // 直接用 classList 判断，不读取 computed style，避免 CSS 过渡中的中间值
-      var visibleCount = 0;
-      var builtins = [
-        document.getElementById("back-to-top-btn"),
-        document.getElementById("back-to-home-btn"),
-        document.getElementById("back-to-comment-btn"),
-        document.getElementById("back-to-toc-btn"),
-      ];
-      builtins.forEach(function (btn) {
-        if (btn && !btn.classList.contains("hide")) visibleCount++;
+    function updateFloatingControlsPosition() {
+      var slot = 0;
+      STACK_IDS.forEach(function (id) {
+        var btn = document.getElementById(id);
+        if (!btn) return;
+        if (btn.classList.contains("hide")) {
+          // 隐藏的按钮交回 CSS 默认值：.to-top-btn 借此保留「从下方滑入」的动画，
+          // 其余按钮也不会在堆里留下空档。
+          // 但 prev-btn 的 bottom 是定位兜底（旧版 CSS 被缓存时靠它避免错位），
+          // 不能删，否则隐藏期间会退回 absolute 的静态位置。
+          if (id === "back-to-prev-btn") {
+            btn.style.bottom = "0";
+          } else {
+            btn.style.removeProperty("bottom");
+          }
+          return;
+        }
+        btn.style.bottom = slot * BTN_STEP + "rem";
+        slot++;
       });
 
-      // 自定义按钮 = 可见内置按钮数量 × 步长，全部隐藏时贴底
-      wrapper.style.bottom =
-        visibleCount === 0 ? "0" : visibleCount * BTN_STEP + "rem";
+      // 自定义按钮叠在全部可见内置按钮之上，全部隐藏时贴底
+      var wrapper = document.querySelector(".custom-btns-wrapper");
+      if (wrapper) {
+        wrapper.style.bottom = slot === 0 ? "0" : slot * BTN_STEP + "rem";
+      }
     }
 
-    // 暴露给 app.ts：换页/窗口 resize 后目录按钮显隐变化时重新计算自定义按钮位置
-    window.__etherealFloatingControlsReposition = updateCustomBtnsPosition;
+    // 暴露给 app.ts：换页 / 窗口 resize 后目录按钮显隐变化时重新计算按钮位置
+    window.__etherealFloatingControlsReposition = updateFloatingControlsPosition;
 
-    updateCustomBtnsPosition();
+    updateFloatingControlsPosition();
 
     // 滚动重算已并入 __tocPopupBound 守卫块内的唯一滚动监听，此处不再注册，
     // 避免换页重执行本脚本时监听累积；换页后 DOM 更新由 SwupScriptsPlugin
     // 重执行本脚本覆盖。原 swup:contentReplaced 监听删除（v3 事件名从未触发）。
   })();
+
+  // ── 返回上一级 + 滚动位置记忆 ─────────────────────────────────────────
+  // 本站走 Swup PJAX：换页不销毁文档，浏览器自带的 scrollRestoration 会在新内容
+  // 高度撑开之前就尝试还原历史滚动位置，落点因此被裁剪到页面顶部附近。
+  // 这里按页面记录访客最后停留的位置，历史回退渲染完成后再按记录还原。
+  // 整段只在首次加载初始化一次（文档常驻），Swup 换页靠 hooks 驱动，不重复执行；
+  // 用独立 IIFE 包住，避免内部函数名泄漏到全局与其它脚本冲突。
+  if (!window.__flowBackNavBound) {
+    window.__flowBackNavBound = true;
+
+    (function () {
+      var SCROLL_MEMORY_KEY = "flow:scroll-memory";
+      var SCROLL_MEMORY_LIMIT = 60;
+
+      function readStore(key, fallback) {
+        try {
+          var raw = window.sessionStorage.getItem(key);
+          if (!raw) return fallback;
+          var parsed = JSON.parse(raw);
+          return parsed && typeof parsed === "object" ? parsed : fallback;
+        } catch (err) {
+          return fallback;
+        }
+      }
+
+      function writeStore(key, value) {
+        try {
+          window.sessionStorage.setItem(key, JSON.stringify(value));
+        } catch (err) {
+          // 隐私模式 / 存储被禁用时静默降级为仅内存记录
+        }
+      }
+
+      function pageKey(url) {
+        try {
+          var target = new URL(url || window.location.href, window.location.href);
+          return target.pathname + target.search;
+        } catch (err) {
+          return window.location.pathname + window.location.search;
+        }
+      }
+
+      var scrollMemory = readStore(SCROLL_MEMORY_KEY, {});
+      var currentPageKey = pageKey();
+      // 回退期间浏览器可能先把页面滚到（被裁剪的）历史位置，
+      // 此间暂停记录，避免覆盖访客真实的停留位置
+      var savingPaused = false;
+      var flushTimer = null;
+      var restoreToken = 0;
+
+      function flushScrollMemory() {
+        if (flushTimer) {
+          window.clearTimeout(flushTimer);
+          flushTimer = null;
+        }
+        var keys = Object.keys(scrollMemory);
+        if (keys.length > SCROLL_MEMORY_LIMIT) {
+          keys.slice(0, keys.length - SCROLL_MEMORY_LIMIT).forEach(function (key) {
+            delete scrollMemory[key];
+          });
+        }
+        writeStore(SCROLL_MEMORY_KEY, scrollMemory);
+      }
+
+      function rememberScroll() {
+        if (savingPaused) return;
+        scrollMemory[currentPageKey] = Math.round(
+          window.scrollY || window.pageYOffset || 0,
+        );
+        // 滚动帧只更新内存、节流落盘，避免每帧都做一次序列化
+        if (flushTimer) window.clearTimeout(flushTimer);
+        flushTimer = window.setTimeout(flushScrollMemory, 400);
+      }
+
+      function maxScrollTop() {
+        return Math.max(
+          0,
+          document.documentElement.scrollHeight - window.innerHeight,
+        );
+      }
+
+      function restoreScroll(key) {
+        var target = scrollMemory[key];
+        if (typeof target !== "number" || target <= 0) {
+          savingPaused = false;
+          return;
+        }
+        // 有记录时改由本脚本接管还原，避免浏览器自带的恢复动作随后把
+        // 位置改成它记住的值（两套机制抢滚动条）；无记录时不动原生行为
+        try {
+          if ("scrollRestoration" in window.history) {
+            window.history.scrollRestoration = "manual";
+          }
+        } catch (err) {
+          // 忽略：不支持该属性时按原逻辑走
+        }
+        var token = ++restoreToken;
+        var attempt = 0;
+        (function apply() {
+          // 页面又被切换或已有更新的还原请求时放弃，避免互相抢滚动条
+          if (token !== restoreToken) return;
+          attempt++;
+          var want = Math.min(target, maxScrollTop());
+          window.scrollTo(0, want);
+          // 图片 / 异步组件还没撑开页面高度时落点不够，再试几轮
+          if (Math.abs(window.scrollY - want) > 4 && attempt < 20) {
+            window.setTimeout(apply, 60);
+            return;
+          }
+          savingPaused = false;
+        })();
+      }
+
+      // 只认 Swup 写入的 history.state.index，不用 history.length / referrer 猜。
+      // 首次访问时 history.length 会把 about:blank、新标签页起点等一并算进去，
+      // referrer 也可能非空，用它们判断会让「本站首屏」误显示成「可返回」。
+      // Swup 就绪前 history.state 为 null，此时一律隐藏，等它写入后再判定。
+      function canGoBack() {
+        var state = window.history.state;
+        if (!state || typeof state.index !== "number") return false;
+        // Swup 给站内历史项编号：首次进入是 index === 1，
+        // index >= 2 说明上一条历史项一定是本站页面，回退不会跳出站点
+        return state.index >= 2;
+      }
+
+      function reposition() {
+        if (window.__etherealFloatingControlsReposition) {
+          window.__etherealFloatingControlsReposition();
+        }
+      }
+
+      function updatePrevBtnVisibility() {
+        var btn = document.getElementById("back-to-prev-btn");
+        if (!btn) return;
+        var shouldHide = !canGoBack();
+        if (btn.classList.contains("hide") === shouldHide) return;
+        btn.classList.toggle("hide", shouldHide);
+        reposition();
+      }
+
+      function goBackToPreviousPage() {
+        // 没有可靠的上一页就什么都不做（按钮此时本来也是隐藏的）
+        if (!canGoBack()) return;
+        // 先把当前页面位置落盘，回退后才能原样还原
+        rememberScroll();
+        flushScrollMemory();
+        window.history.back();
+      }
+
+      // 点击委托在另一作用域调用本函数，故显式挂到 window 上
+      window.__flowGoBackToPreviousPage = goBackToPreviousPage;
+
+      window.addEventListener(
+        "scroll",
+        function () {
+          rememberScroll();
+        },
+        { passive: true },
+      );
+      window.addEventListener("pagehide", flushScrollMemory);
+      // 捕获阶段先于 Swup 的 popstate 处理执行，尽早冻结记录
+      window.addEventListener(
+        "popstate",
+        function () {
+          savingPaused = true;
+          // 兜底：若本次 popstate 没触发换页（如仅 hash 变化），别让记录永久停摆
+          window.setTimeout(function () {
+            savingPaused = false;
+            updatePrevBtnVisibility();
+          }, 4000);
+        },
+        true,
+      );
+
+      function bindSwupHooks() {
+        if (!window.swup || !window.swup.hooks) return;
+        if (window.__flowBackNavSwupBound) return;
+        window.__flowBackNavSwupBound = true;
+
+        window.swup.hooks.on("visit:start", function (visit) {
+          var isPopstate = !!(visit && visit.history && visit.history.popstate);
+          if (!isPopstate) rememberScroll();
+          flushScrollMemory();
+        });
+
+        window.swup.hooks.on("page:view", function (visit) {
+          currentPageKey = pageKey();
+          updatePrevBtnVisibility();
+          if (visit && visit.history && visit.history.popstate) {
+            restoreScroll(currentPageKey);
+          }
+        });
+
+        // Swup 接管后由 hooks 驱动，整页刷新兜底的轮询可以停
+        if (window.__flowBackNavSwupTimer) {
+          window.clearInterval(window.__flowBackNavSwupTimer);
+          window.__flowBackNavSwupTimer = null;
+        }
+        // swup 就绪时才会写入 history.state.index，此刻按真实历史重新判定显隐
+        updatePrevBtnVisibility();
+      }
+
+      updatePrevBtnVisibility();
+      reposition();
+
+      // Swup 在异步模块里初始化，首次加载的 history.state.index 是它随后用
+      // replaceState 写入的。补两次延迟复查，确保首屏按钮不误显、
+      // 也不因 index 写入偏晚而漏显。
+      window.setTimeout(updatePrevBtnVisibility, 300);
+      window.setTimeout(updatePrevBtnVisibility, 1200);
+
+      // 整页刷新后按导航类型判定：由历史回退进来则还原上次位置
+      try {
+        var entries =
+          window.performance && window.performance.getEntriesByType
+            ? window.performance.getEntriesByType("navigation")
+            : [];
+        if (entries && entries[0] && entries[0].type === "back_forward") {
+          var navKey = pageKey();
+          window.setTimeout(function () {
+            restoreScroll(navKey);
+          }, 0);
+        }
+      } catch (err) {
+        // 取不到导航类型就不做整页还原
+      }
+
+      // window.swup 由模块脚本异步初始化，就绪后绑定一次
+      bindSwupHooks();
+      if (!window.__flowBackNavSwupBound && !window.__flowBackNavSwupTimer) {
+        var swupWait = 0;
+        window.__flowBackNavSwupTimer = window.setInterval(function () {
+          swupWait++;
+          bindSwupHooks();
+          if (window.__flowBackNavSwupBound || swupWait > 250) {
+            window.clearInterval(window.__flowBackNavSwupTimer);
+            window.__flowBackNavSwupTimer = null;
+          }
+        }, 40);
+      }
+    })();
+  }
 </script>

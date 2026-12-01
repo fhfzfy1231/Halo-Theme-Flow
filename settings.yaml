@@ -281,11 +281,17 @@ spec:
           name: floatingButtons
           label: 浮动导航按钮
           value:
+            enable_back_to_prev: true
             enable_back_to_top: true
             enable_back_to_home: true
             enable_back_to_comment: true
             enable_toc: true
           children:
+            - $formkit: switch
+              name: enable_back_to_prev
+              label: 返回上一级
+              value: true
+              help: "显示右下角返回上一级按钮，点击回到上一个浏览的页面并还原当时浏览到的位置；本站首屏（无上一页）时自动隐藏"
             - $formkit: switch
               name: enable_back_to_top
               label: 回到顶部
